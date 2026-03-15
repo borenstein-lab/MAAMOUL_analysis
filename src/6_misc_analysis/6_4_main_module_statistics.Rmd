@@ -1,0 +1,514 @@
+---
+title: "Main module statistics"
+output:
+  html_document:
+    df_print: paged
+    code_folding: hide
+---
+
+```{r warning=FALSE, message=FALSE}
+library(dplyr)
+library(readr)
+library(ggplot2)
+library(cowplot)
+library(ggpubr)
+library(stringr)
+
+options(scipen = 999)
+source('../utils/misc_utils.R')
+source('../utils/kegg_utils.R')
+SUMMARY_DIR <- "../5_evaluations"
+MODULE_FDR_CUTOFF <- 0.1
+```
+
+## Load modules and other data
+
+```{r}
+module_overview <- read_delim(
+  file.path(SUMMARY_DIR, "module_overview_musicc.tsv"),
+  delim = "\t", 
+  escape_double = FALSE, 
+  trim_ws = TRUE, 
+  show_col_types = FALSE
+  )
+
+full_modules <- read_delim(
+  file.path(SUMMARY_DIR, "full_modules_musicc.tsv"),
+  delim = "\t", 
+  escape_double = FALSE, 
+  trim_ws = TRUE, 
+  show_col_types = FALSE
+  )
+
+all_pwy_overlaps <- read_delim(
+  file.path(SUMMARY_DIR, "all_pwy_overlaps_musicc.tsv"),
+  delim = "\t", 
+  escape_double = FALSE, 
+  trim_ws = TRUE, 
+  show_col_types = FALSE
+  ) %>%
+  filter(hypergeometric_FDR <= 0.1)
+
+signif_pathways <- read_delim(
+  "pathway_level_analysis_results_musicc.tsv", 
+  delim = "\t", 
+  escape_double = FALSE, 
+  trim_ws = TRUE, 
+  show_col_types = FALSE
+  )
+
+da_feature_stats <- read_delim(
+  "da_feature_stats_musicc.tsv", 
+  delim = "\t", 
+  escape_double = FALSE, 
+  trim_ws = TRUE, 
+  show_col_types = FALSE
+  )
+
+# Convert dataset name to a prettier format
+dataset_names <- 
+  c('esrd_wang'='Wang et al.\n(ESRD)',
+    'ibd_franzosa_CD'='Franzosa et al.\n(CD)',
+    'ibd_franzosa_UC'='Franzosa et al.\n(UC)',
+    'ibs_jeffery'='Jeffery et al.\n(IBS)')
+
+module_overview$dataset_pretty <- dataset_names[module_overview$dataset]
+full_modules$dataset_pretty <- dataset_names[full_modules$dataset]
+all_pwy_overlaps$dataset_pretty <- dataset_names[all_pwy_overlaps$dataset]
+```
+
+```{r}
+# KEGG files
+DB_DIR <- "../../dbs/kegg_files_2024"
+ec_to_pwy <- read_ec_to_pwy(DB_DIR)
+mtb_to_pwy <- read_metab_to_pwy(DB_DIR)
+node_to_pwy <- bind_rows(
+  ec_to_pwy %>% rename(node = EC),
+  mtb_to_pwy %>% rename(node = metabolite)
+) 
+
+KEGG_COMPOUNDS <- '../../dbs/kegg_files_2024/compound'
+compound_names <- parse_compounds(KEGG_COMPOUNDS)
+```
+
+***
+
+## General statistics
+
+```{r }
+message('Module statistics per dataset:')
+module_overview %>%
+  group_by(dataset_pretty) %>%
+  summarise(
+    N_modules = n(),
+    N_signif_modules = sum(module_FDR <= MODULE_FDR_CUTOFF),
+    N_signif_multi_omic_modules = sum(module_FDR <= MODULE_FDR_CUTOFF & 
+                                        n_red_ECs > 0 & 
+                                        n_red_metabs > 0)
+    )
+
+module_overview <- module_overview %>%
+  filter(module_FDR <= MODULE_FDR_CUTOFF)
+```
+
+# Figure 2
+
+## Panel A: DA at the feature level
+
+```{r fig.height=4, fig.width=5}
+tmp <- da_feature_stats %>%
+  filter(dataset %in% names(dataset_names)) %>%
+  mutate(num_other_features = num_features - num_red_features) %>%
+  tidyr::pivot_longer(
+    cols = c(num_red_features, num_other_features), 
+    names_prefix = 'num_', 
+    values_to = 'N_feats', 
+    names_to = 'category'
+    ) %>%
+  # Rename categories to match the other parts of the figure (below)
+  mutate(category = ifelse(category == 'red_features' & data_type == 'ECs', 
+                           'signif_ECs', category)) %>%
+  mutate(category = ifelse(category == 'red_features' & data_type == 'Metabolites', 
+                           'signif_metabolites', category)) %>%
+  mutate(category = ifelse(category == 'other_features' & data_type == 'ECs', 
+                           'others_ECs', category)) %>%
+  mutate(category = ifelse(category == 'other_features' & data_type == 'Metabolites', 
+                           'others_metabolites', category)) %>%
+  mutate(category = factor(
+    category,
+    levels = rev(c('signif_ECs',
+                   'signif_metabolites',
+                   'others_ECs',
+                   'others_metabolites')),
+    labels = rev(c('Disease-associated ECs',
+                   'Disease-associated metabolites',
+                   'Other ECs',
+                   'Other metabolites'))
+  )) %>%
+  mutate(perc = 100 * N_feats / num_features) %>%
+  filter(dataset %in% names(dataset_names)) %>%
+  mutate(pretty_dataset_name = dataset_names[dataset]) %>%
+  mutate(x_title = paste0(str_sub(data_type, end = -2), '-level\nanalysis')) %>%
+  mutate(x_title = gsub('Metabolite-level','Metabolite-\nlevel',x_title))
+
+pA <- ggplot(data = tmp, 
+       aes(y = perc, 
+           group = category, 
+           fill = category, 
+           x = log2(num_features)/2, 
+           width = log2(num_features))) + 
+  geom_bar(stat = "identity", color = 'black') + 
+  geom_text(aes(x = log2(num_features)*2/3, label = N_feats, color = category), 
+             position = position_stack(vjust = 0.5), 
+             size = 3) +
+  coord_polar("y", start = 0) +  
+  scale_fill_manual(name = '', 
+                    guide = guide_legend(reverse = TRUE),
+                    values = c('Disease-associated ECs' = '#4E0B6F', 
+                               'Disease-associated metabolites' = '#D16C00', 
+                               'Other ECs' = '#CFBFD6', 
+                               'Other metabolites' = '#F0C496')) +
+  scale_color_manual(values = c('Disease-associated ECs' = 'white'), guide = 'none', na.value = 'black') +
+  facet_grid(pretty_dataset_name ~ x_title, switch = 'y') +
+  theme_void() +
+  theme(strip.text.x.top = element_text(size = 11)) +
+  theme(strip.text.y.left = element_text(angle = 0, size = 11, face = 'bold')) 
+  
+pA
+```
+
+
+## Panel B: DA at the pathway level - ECs
+
+```{r}
+# Organize results from ORA
+tmp_ora <- signif_pathways %>%
+  # Take only pathways that were significantly associated with disease 
+  #  (either enriched with features over-abundant in disease, under-abundant, 
+  #  or both. 
+  #  For visualization we examine all DA features together ignoring direction)
+  group_by(dataset, pathway, test_name) %>%
+  filter(min(FDR) <= 0.1) %>%
+  ungroup() %>%
+  # Only ORA for simplicity
+  filter(grepl("ORA", test_name) & direction=='Associated with disease') %>%
+  filter(dataset %in% names(dataset_names)) %>%
+  mutate(dataset_pretty = dataset_names[dataset]) %>%
+  mutate(dataset_pretty = 
+           factor(dataset_pretty, levels = sort(dataset_names))) %>% 
+  mutate(non_signif_nodes_in_pathway = 
+           pathway_data_overlap - signif_nodes_in_pathway) %>%
+  mutate(others_nodes_in_pathway = 
+           ifelse(grepl('EC', test_name),
+                  total_ECs_in_pathway - 
+                    signif_nodes_in_pathway - 
+                    non_signif_nodes_in_pathway,
+                  total_metabs_in_pathway - 
+                    signif_nodes_in_pathway - 
+                    non_signif_nodes_in_pathway
+                  )) %>% 
+  mutate(x_title = 
+           ifelse(grepl('EC', test_name),
+                  'Pathway-level\nanalysis (ECs)',
+                  'Pathway-level\nanalysis (Metabolites)')) %>% 
+  select(x_title,
+         dataset_pretty, 
+         pathway_name, 
+         signif_nodes_in_pathway,
+         non_signif_nodes_in_pathway,
+         others_nodes_in_pathway) %>%
+  tidyr::pivot_longer(
+    cols = ends_with('_nodes_in_pathway'), 
+    names_to = 'category', 
+    values_to = 'N',
+    values_drop_na = TRUE) %>%
+  mutate(category = 
+           ifelse(grepl('EC', x_title), 
+                  gsub('nodes_in_pathway','ECs',category),
+                  gsub('nodes_in_pathway','metabolites',category))) %>%
+  # Rename the "others" category
+  mutate(category = ifelse(grepl('others',category), 'others', category))
+
+# Organize modules into a similar table
+tmp_modules <- module_overview %>%
+  # Take only top 20 largest modules
+  slice_max(by = dataset, order_by = n_total, n = 15, with_ties = FALSE) %>%
+  # For each module we want to have the number of red/black/grey ECs/metabolites
+  select(dataset, module_id, dataset_pretty) %>%
+  left_join(
+    full_modules %>% 
+      group_by(dataset, module_id, type) %>% 
+      summarize(
+        total_of_type = n(), 
+        signif = sum(core_red_set), 
+        total_with_pval = sum(!is.na(pval)), 
+        .groups = 'drop') %>% 
+      mutate(non_signif = total_with_pval - signif) %>% 
+      mutate(others = total_of_type - total_with_pval) %>% 
+      select(dataset, module_id, type, signif, non_signif, others),
+    by = c('dataset','module_id')
+  ) %>% 
+  mutate(module_id = paste('Module', module_id)) %>%
+  tidyr::pivot_longer(cols = c(signif, non_signif, others), 
+                      names_to = 'category', 
+                      values_to = 'N') %>%
+  # Align names to the previous table
+  mutate(category = paste0(category, '_', ifelse(type == 'EC','ECs','metabolites'))) %>%
+  # Merge the "others" category
+  mutate(category = ifelse(grepl('others',category), 'others', category)) %>%
+  group_by(dataset, dataset_pretty, module_id, category) %>%
+  summarise(N = sum(N), .groups = 'drop') %>%
+  # Add titles
+  mutate(x_title = "Custom multi-omic modules") %>%
+  # For merging with previous table of pathway-level analysis
+  rename(pathway_name = module_id)
+
+# Merge the two and prepare for plotting
+tmp <- bind_rows(tmp_ora, tmp_modules) %>%
+  mutate(category = factor(
+    category, 
+    levels = rev(c('signif_ECs', 
+                   'signif_metabolites', 
+                   'non_signif_ECs', 
+                   'non_signif_metabolites', 
+                   'others')), 
+    labels = rev(c('Disease-associated ECs', 
+                   'Disease-associated metabolites', 
+                   'Non disease-associated ECs', 
+                   'Non disease-associated metabolites', 
+                   'Unobserved'))
+  )) %>%
+  mutate(x_title = factor(x_title, levels = c(
+    'Pathway-level\nanalysis (ECs)',
+    'Pathway-level\nanalysis (Metabolites)',
+    "Custom multi-omic modules"
+  ))) %>%
+  # ID's instead of pathway/module names
+  group_by(x_title, dataset_pretty, pathway_name) %>%
+  mutate(total_N = sum(N)) %>%
+  ungroup() 
+
+tmp2 <- tmp %>%
+  select(x_title, dataset_pretty, pathway_name, total_N) %>%
+  distinct() %>%
+  group_by(x_title, dataset_pretty) %>%
+  mutate(x_id = rank(-total_N, ties.method = 'random')) %>%
+  ungroup() %>%
+  # Patch to avoid ggplot weirdness
+  mutate(x_id = factor(x_id, levels = as.character(1: max(x_id)))) 
+
+tmp <- left_join(
+  tmp, tmp2, 
+  by = join_by('x_title', 'dataset_pretty', 'pathway_name', 'total_N')
+  )
+
+# Shorten some labels for readability
+tmp2 <- tmp2 %>%
+  mutate(plot_label = gsub('degradation', 'deg.', pathway_name)) %>%
+  mutate(plot_label = gsub('Degradation', 'Deg.', plot_label)) %>%
+  mutate(plot_label = gsub('various other secondary metabolites', 
+                           'various SMs', 
+                           plot_label)) %>%
+  mutate(plot_label = gsub('Biosynthesis', 'Bio.', plot_label)) %>%
+  mutate(plot_label = gsub('biosynthesis', 'bio.', plot_label)) %>%
+  mutate(plot_label = gsub('bile acid', 'BA', plot_label)) %>%
+  mutate(plot_label = gsub('amino acids', 'AAs', plot_label)) %>%
+  mutate(plot_label = gsub('threonine', 'Thr', plot_label)) %>%
+  mutate(plot_label = gsub('serine', 'Ser', plot_label)) %>%
+  mutate(plot_label = gsub('Pantothenate', 'Vit.B5', plot_label)) %>%
+  mutate(plot_label = gsub('metabolism', 'met.', plot_label)) %>%
+  mutate(plot_label = gsub('Phenylalanine', 'Phe', plot_label)) %>%
+  mutate(plot_label = gsub('tyrosine', 'Tyr', plot_label)) %>%
+  mutate(plot_label = gsub('tryptophan', 'Trp', plot_label)) %>%
+  mutate(plot_label = gsub('Valine', 'Val', plot_label)) %>%
+  mutate(plot_label = gsub('Histidine', 'His', plot_label)) %>%
+  mutate(plot_label = gsub('Mineral', 'Min.', plot_label)) %>%
+  mutate(plot_label = gsub('isoleucine', 'Ilu', plot_label)) %>%
+  mutate(plot_label = gsub('leucine', 'Leu', plot_label)) %>%
+  mutate(plot_label = gsub('Glutathione', 'GSH', plot_label)) %>%
+  mutate(plot_label = gsub('aromatic', 'ar.', plot_label)) %>%
+  mutate(plot_label = gsub('2-Oxocarboxylic', '2-oxo', plot_label)) %>%
+  mutate(plot_label = gsub('Lipopolysaccharide', 'LPS', plot_label)) %>%
+  mutate(plot_label = gsub('unsaturated fatty acids', 'UFA', plot_label)) %>%
+  mutate(plot_label = gsub('Inositol phosphate', 'InsP', plot_label)) %>%
+  mutate(plot_label = gsub('Lipoic acid', 'LA', plot_label)) %>%
+  mutate(plot_label = gsub('absorption', 'abs.', plot_label)) %>%
+  mutate(plot_label = gsub('digestion', 'dig.', plot_label)) %>%
+  mutate(plot_label = gsub('compounds', 'comp.', plot_label)) %>%
+  mutate(plot_label = gsub('Module', 'Mod.', plot_label)) %>%
+  mutate(plot_label = gsub('and', '&', plot_label))
+```
+
+```{r fig.height=6, fig.width=7.5}
+pB <- ggplot(tmp, aes(x = x_id)) +
+  geom_col(aes(fill = category, y = N), 
+           color = 'black', 
+           width = 0.7,
+           linewidth = 0.2) +
+  geom_text(data = tmp2, 
+            mapping = aes(y = total_N, label = plot_label), 
+            size = 2.7, 
+            hjust = 0, 
+            vjust = -0.5, 
+            nudge_x = -0.1,
+            angle = 25) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.4))) +
+  scale_x_discrete(expand = expansion(add = c(0.8, 1.9))) +
+  xlab('Pathway / module') +
+  ylab('Number of features') +
+  theme_bw() +
+  facet_grid(dataset_pretty ~ x_title, 
+             scales = 'free', 
+             switch = 'y', 
+             space = 'free_x') +
+  scale_fill_manual(name = '', 
+                    guide = guide_legend(reverse = TRUE, nrow = 1),
+                    values = c('Disease-associated ECs' = '#4E0B6F', 
+                               'Disease-associated metabolites' = '#D16C00', 
+                               'Non disease-associated ECs' = '#CFBFD6', 
+                               'Non disease-associated metabolites' = '#F0C496',
+                               'Unobserved' = '#D0D0D0'),
+                    # Patch to sort out legend svg
+                    labels = function(labels) return(paste0(labels, "     "))) +
+  theme(strip.placement = "outside") +
+  theme(strip.background = element_blank()) +
+  theme(axis.text.x = element_blank()) +
+  theme(axis.text.y = element_text(size = 7)) +
+  theme(axis.title.x = element_text(size = 11)) +
+  theme(panel.grid.major.x = element_blank()) +
+  theme(strip.text.x.top = element_text(size = 11)) +
+  theme(strip.text.y.left = element_blank()) 
+
+pB + theme(legend.position = 'none')
+```
+
+
+## Final
+
+```{r fig.height=5, fig.width=11}
+plot_grid(pA + theme(legend.position = 'none'),
+          pB + theme(legend.position = 'none'),
+          rel_widths = c(4,10),
+          nrow = 1, align = 'hv', axis = 'tb')
+ggsave(plot = pA + theme(legend.position = 'none'), 
+       filename = 'figure2_musicc/panel_A_V2.svg',
+       width = 4, height = 6)
+ggsave(plot = pB + theme(legend.position = 'none'), 
+       filename = 'figure2_musicc/panel_B_C_D_V2.svg',
+       width = 7.5, height = 6)
+ggsave(plot = get_legend(pB), 
+       filename = 'figure2_musicc/legend.svg',
+       width = 14, height = 1)
+```
+
+```{r fig.height=1, fig.width=10}
+plot(get_legend(pB))
+```
+
+
+# Supplementary Figures
+
+## Module-pathway overlaps
+
+```{r fig.height=4, fig.width=8}
+tmp3 <- all_pwy_overlaps %>%
+  filter(hypergeometric_FDR <= 0.05) %>% 
+  # Only significant modules
+  inner_join(module_overview %>% 
+               filter(module_FDR < 0.1) %>%
+               filter(n_red_ECs > 0 & n_red_metabs > 0) %>%
+               select(dataset, module_id), 
+             by = c('dataset','module_id')) %>%
+  mutate(module_id = factor(paste('Module', module_id), levels = paste('Module', 100:1))) %>%
+  # Mark modules almost completely (80%) contained in the pathway
+  mutate(module_contained_in_pwy = (n_overlap >= (0.8 * module_size))) %>%
+  # Some abbreviations
+  mutate(pathway_description = gsub('Biosynthesis', 'Bio.', pathway_description)) %>%
+  mutate(pathway_description = gsub('biosynthesis', 'bio.', pathway_description)) %>%
+  mutate(pathway_description = gsub('secondary metabolites', 'SMs', pathway_description)) %>%
+  mutate(pathway_description = gsub(', lysine', ', Lys', pathway_description)) %>%
+  mutate(pathway_description = gsub('Lysine', 'Lys', pathway_description)) %>%
+  mutate(pathway_description = gsub('metabolism', 'met.', pathway_description)) %>%
+  mutate(pathway_description = gsub('Alanine', 'Ala', pathway_description)) %>%
+  mutate(pathway_description = gsub('aspartate', 'Asp', pathway_description)) %>%
+  mutate(pathway_description = gsub('nicotinic acid', 'niacin', pathway_description)) %>%
+  mutate(pathway_description = gsub('derived from', 'd.f.', pathway_description)) %>%
+  mutate(pathway_description = gsub('ornithine', 'Orn', pathway_description)) %>%
+  mutate(pathway_description = gsub('degradation', 'deg.', pathway_description)) %>%
+  mutate(pathway_description = gsub('Degradation', 'Deg.', pathway_description)) %>%
+  mutate(pathway_description = gsub('various other secondary metabolites', 'various SMs', pathway_description)) %>%
+  mutate(pathway_description = gsub('bile acid', 'BA', pathway_description)) %>%
+  mutate(pathway_description = gsub('amino acids', 'AAs', pathway_description)) %>%
+  mutate(pathway_description = gsub('threonine', 'Thr', pathway_description)) %>%
+  mutate(pathway_description = gsub('serine', 'Ser', pathway_description)) %>%
+  mutate(pathway_description = gsub('Phenylalanine', 'Phe', pathway_description)) %>%
+  mutate(pathway_description = gsub('tyrosine', 'Tyr', pathway_description)) %>%
+  mutate(pathway_description = gsub('tryptophan', 'Trp', pathway_description)) %>%
+  mutate(pathway_description = gsub('Valine', 'Val', pathway_description)) %>%
+  mutate(pathway_description = gsub('isoleucine', 'Ilu', pathway_description)) %>%
+  mutate(pathway_description = gsub('leucine', 'Leu', pathway_description)) %>%
+  mutate(pathway_description = gsub('Glutathione', 'GSH', pathway_description)) %>%
+  mutate(pathway_description = gsub('aromatic', 'ar.', pathway_description)) %>%
+  mutate(pathway_description = gsub('2-Oxocarboxylic', '2-oxo', pathway_description)) %>%
+  mutate(pathway_description = gsub('Lipopolysaccharide', 'LPS', pathway_description)) %>%
+  mutate(pathway_description = gsub('unsaturated fatty acids', 'UFA', pathway_description)) %>%
+  mutate(pathway_description = gsub('Inositol phosphate', 'InsP', pathway_description)) %>%
+  mutate(pathway_description = gsub('Lipoic acid', 'LA', pathway_description)) %>%
+  mutate(pathway_description = gsub('absorption', 'abs.', pathway_description)) %>%
+  mutate(pathway_description = gsub('digestion', 'dig.', pathway_description)) %>%
+  mutate(pathway_description = gsub('histidine', 'his', pathway_description)) %>%
+  mutate(pathway_description = gsub('piperidine', 'pip', pathway_description)) %>%
+  mutate(pathway_description = gsub('pyridine', 'pyr', pathway_description)) %>%
+  mutate(pathway_description = gsub('and', '&', pathway_description))
+
+p_pies <- list()
+
+for (d in names(dataset_names)) {
+  p_pies[[d]] <- ggplot(
+    tmp3 %>% filter(dataset == d), 
+    aes(x = pathway_description, y = module_id)
+  ) +
+    geom_point(color = 'black', fill = '#0B7099', size = 5, shape = 21) +
+    geom_point(data = tmp3 %>% filter(dataset == d) %>% filter(!module_contained_in_pwy), 
+               color = 'black', fill = 'white', size = 3, shape = 21) +
+    xlab(NULL) +
+    ylab(NULL) +
+    theme_classic() +
+    ggtitle(gsub('\n',' ',dataset_names[d])) +
+    theme(axis.text.x = element_text(size = 8, angle = 90, 
+                                     hjust = 1, vjust = 0.3)) +
+    theme(panel.grid.major.y = element_line(color = 'grey90', linewidth = 0.1)) +
+    theme(panel.grid.major.x = element_line(color = 'grey90', linewidth = 0.1)) +
+    theme(plot.title = element_text(hjust = 0.5))
+}
+```
+
+```{r fig.height=3.7, fig.width=8}
+p_pies$ibd_franzosa_CD
+ggsave(
+  plot = p_pies$ibd_franzosa_CD, 
+  filename = 'figure2_musicc/supp_fig_ibd_franzosa_CD_mod_vs_pwy.svg',
+  width = 8, 
+  height = 3.7
+  )
+```
+
+```{r fig.height=3.1, fig.width=6}
+p_pies$ibd_franzosa_UC
+ggsave(
+  plot = p_pies$ibd_franzosa_UC, 
+  filename = 'figure2_musicc/supp_fig_ibd_franzosa_UC_mod_vs_pwy.svg',
+  width = 6, 
+  height = 3.1
+  )
+```
+
+```{r fig.height=2.4, fig.width=5.7}
+p_pies$ibs_jeffery
+ggsave(
+  plot = p_pies$ibs_jeffery, 
+  filename = 'figure2_musicc/supp_fig_ibs_jeffery_mod_vs_pwy.svg',
+  width = 5.7, 
+  height = 2.4
+  )
+```

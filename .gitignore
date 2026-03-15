@@ -1,0 +1,23 @@
+# R files
+.Rhistory
+.Rapp.history
+.RData
+.RDataTmp
+.Ruserdata
+.Rproj.user/
+*_cache/
+/cache/
+*.utf8.md
+*.knit.md
+.Renviron
+*.html
+*.cyjs
+*.cys
+
+# Python files
+*.pyc
+
+# Heavy data files
+/data
+/dbs
+.DS_Store

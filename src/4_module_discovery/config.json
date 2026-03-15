@@ -1,0 +1,19 @@
+{"config": {
+  "network_file": "global_networks/kegg_mapformula_clean/enzyme_compound_edges.csv",
+  "db_dir": "dbs/kegg_files_2024",
+  "data_dir": "../MAAMOUL_analysis/data",
+  "out_dir": "src/4_module_discovery/outputs",
+  "threads": 4,
+  "pipeline_params": {
+    "FDR_THRES": 0.1,
+    "N_REPEATS": 50,
+    "MAX_DIST_BTWN_NODES": 4,
+    "CLUST_METHOD": "average",
+    "CUTREE_H": 0.8,
+    "MIN_MOD_SIZE": 3,
+    "MIN_METS_IN_MOD": 0,
+    "MIN_ECS_IN_MOD": 0,
+    "N_VAL_PERM": 5,
+    "STEINER_MODE": "KB"
+    }
+}}

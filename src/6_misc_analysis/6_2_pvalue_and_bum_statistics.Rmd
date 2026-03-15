@@ -1,0 +1,259 @@
+---
+title: "Differential abundance & BUM statistics"
+output:
+  html_document:
+    df_print: paged
+---
+
+# Load data
+
+```{r warning=FALSE}
+suppressMessages(library(readr))
+suppressMessages(library(dplyr))
+suppressMessages(library(ggplot2))
+suppressMessages(library(jsonlite))
+suppressMessages(library(cowplot))
+
+DATA_DIR <- '../../data'
+OUTPUT_DIR <- '../4_module_discovery/outputs_musicc'
+config <- fromJSON("../3_differential_abundance_analysis/config.json")
+
+config <- config$config
+datasets <- names(config$datasets)
+dataset_names <- 
+  c('esrd_wang'='Wang et al. (ESRD)',
+    'ibd_franzosa_CD'='Franzosa et al. (CD)',
+    'ibd_franzosa_UC'='Franzosa et al. (UC)',
+    'ibs_jeffery'='Jeffery et al. (IBS)')
+CHOSEN_SETTINGS <- 'FDR_THRES=0.1__MAX_DIST_BTWN_REDS=4__CUTREE_H=0.8'
+
+# Read list of nodes in network
+GLOBAL_NET <- "../../global_networks/kegg_mapformula_clean"
+network <- read_csv(file.path(GLOBAL_NET, "enzyme_compound_edges.csv"),
+                    show_col_types = FALSE) %>%
+  mutate(enzyme_id = paste0('EC', enzyme_id))
+all_nodes_in_network <- unique(c(network$enzyme_id, network$compound_id))
+
+# Read p-values per dataset
+pval_ecs <- list()
+pval_mtbs <- list()
+
+for (d in datasets) {
+  tmp_ecs <- read_delim(file.path(DATA_DIR, d, "ec_pvals_musicc.tsv"), 
+                        show_col_types = FALSE, delim = "\t", 
+                        escape_double = FALSE, trim_ws = TRUE)
+  tmp_mtb <- read_delim(file.path(DATA_DIR, d, "mtb_pvals.tsv"), 
+                        show_col_types = FALSE, delim = "\t", 
+                        escape_double = FALSE, trim_ws = TRUE)
+  
+  message("Dataset ", d, " has ", tmp_ecs$N[1],
+          " samples with shotgun, and ", tmp_mtb$N[1],
+          " samples with metabolomics")
+  pval_ecs[[d]] <- tmp_ecs %>% filter(feature %in% all_nodes_in_network)
+  pval_mtbs[[d]] <- tmp_mtb %>% filter(KEGG %in% all_nodes_in_network)
+}
+
+# Now fetch BUM params per dataset
+bums <- data.frame()
+for(d in datasets) {
+  settings <- list.dirs(file.path(OUTPUT_DIR,d), recursive = F, full.names = F)
+  tmp <- read_csv(file.path(
+    OUTPUT_DIR, d, CHOSEN_SETTINGS, 'bum_plots',
+    paste0(d, '_bum_parameters.csv')
+  ), show_col_types = FALSE) 
+  bums <- bind_rows(bums, tmp)
+}
+rm(tmp_ecs, tmp_mtb, tmp, d, s)
+```
+
+# P-value histograms
+
+```{r fig.width=9, fig.height=3}
+all_hists <- list()
+
+for (d in datasets) {
+  tmp <- bums %>% filter(dataset == d) %>% filter(node_type == 'EC')
+  beta_shape1 <- tmp$BUM_param_a
+  bum_lambda <- tmp$BUM_param_lambda
+  bum_threshold <- tmp$DA_pval_threshold
+  
+  # Based on: https://github.com/ls-cwi/heinz-app/blob/master/fitBumModel.R
+  p1 <- ggplot(pval_ecs[[d]], aes(x = pval)) +
+    geom_histogram(
+      aes(y = after_stat(density)), 
+      fill = 'grey', alpha = 0.5,
+      color = 'grey40', 
+      linewidth = 0.3,
+      binwidth = 0.025, 
+      boundary = 0) +
+    stat_function(
+      fun = function(x, shape1 = beta_shape1, lambda = bum_lambda) { 
+        lambda + (1-lambda) * shape1 * (x+0.01)^(shape1-1)
+      }, 
+      alpha = 0.8, 
+      color = '#7e1946',
+      linewidth = 0.8
+      ) +
+    geom_hline(
+      yintercept = bum_lambda + (1 - bum_lambda)*beta_shape1, 
+      color = '#0C6291', 
+      alpha = 0.8, 
+      linewidth = 0.8
+      ) +
+    geom_vline(
+      xintercept = bum_threshold + 0.01, 
+      color = '#B02136', 
+      alpha = 0.8, 
+      linewidth = 0.8,
+      linetype = 'dotted'
+      ) +
+    annotate(geom = 'text', label = 'tau', 
+             x = bum_threshold + 0.05, y = Inf, 
+             vjust = 1.5, parse = TRUE, 
+             size = 7, color = '#B02136') +
+    theme_classic() +
+    ylab(paste0('# ECs\n(Total: ',nrow(pval_ecs[[d]]),')')) +
+    xlab(NULL) +
+    scale_x_continuous(expand = c(0,0)) +
+    scale_y_continuous(expand = expansion(c(0,0.05))) +
+    ggtitle(dataset_names[d]) +
+    theme(plot.title = element_text(hjust = 0.5, size = 11, face = 'bold')) +
+    theme(plot.margin = unit(c(0.5,0.3,0.1,0.3), "cm")) +
+    theme(axis.text.y = element_blank())
+  
+  all_hists[[paste0(d,'1')]] <- p1
+  
+  tmp <- bums %>% filter(dataset == d) %>% filter(node_type == 'Metabolite')
+  beta_shape1 <- tmp$BUM_param_a
+  bum_lambda <- tmp$BUM_param_lambda
+  bum_threshold <- tmp$DA_pval_threshold
+  
+  p2 <- ggplot(pval_mtbs[[d]], aes(x = pval)) +
+    geom_histogram(
+      aes(y = after_stat(density)), 
+      fill = 'grey', alpha = 0.5,
+      color = 'grey40', 
+      linewidth = 0.3,
+      binwidth = 0.025, 
+      boundary = 0) +
+    stat_function(
+      fun = function(x, shape1 = beta_shape1, lambda = bum_lambda) { 
+        lambda + (1-lambda) * shape1 * (x+0.01)^(shape1-1)
+      }, 
+      alpha = 0.8, 
+      color = '#7e1946',
+      linewidth = 0.8
+      ) +
+    geom_hline(
+      yintercept = bum_lambda + (1 - bum_lambda)*beta_shape1, 
+      color = '#0C6291', 
+      alpha = 0.8, 
+      linewidth = 0.8
+      ) +
+    geom_vline(
+      xintercept = bum_threshold + 0.01, 
+      color = '#B02136', 
+      alpha = 0.8, 
+      linewidth = 0.8,
+      linetype = 'dotted'
+      ) +
+    annotate(geom = 'text', label = 'tau', 
+             x = bum_threshold + 0.07, y = Inf, 
+             vjust = 1.5, parse = TRUE, 
+             size = 7, color = '#B02136') +
+    theme_classic() +
+    ylab(paste0('# Metabolites\n(Total: ',nrow(pval_mtbs[[d]]),')')) +
+    xlab('p-value') +
+    scale_x_continuous(expand = c(0,0)) +
+    scale_y_continuous(expand = expansion(c(0,0.05))) +
+    ggtitle(NULL) +
+    theme(plot.margin = unit(c(0.1,0.3,0.5,0.3), "cm")) +
+    theme(axis.text.y = element_blank())
+  
+  all_hists[[paste0(d,'2')]] <- p2
+  #all_hists[[d]] <- plot_grid(p1, p2, ncol = 1, align = 'v') 
+}
+
+ggsave(plot = plot_grid(plotlist = all_hists, align = 'v', byrow = FALSE, ncol = 4), 
+       filename = 'figure2_musicc/supp_fig_s2_V2.png',
+       width = 9, height = 4)
+ggsave(plot = plot_grid(plotlist = all_hists, align = 'v', byrow = FALSE, ncol = 4), 
+       filename = 'figure2_musicc/supp_fig_s2_V2.svg',
+       width = 9, height = 4)
+```
+
+# Supplementary Table 2: Differential abundance analysis details per dataset
+
+```{r}
+tmp <- data.frame()
+for (d in datasets) {
+  tmp <- bind_rows(
+    tmp,
+    pval_ecs[[d]] %>%
+      mutate(dataset = d, data_type = 'ECs') %>%
+      select(dataset, data_type, feature, N, pval, FDR),
+    pval_mtbs[[d]] %>%
+      mutate(dataset = d, data_type = 'Metabolites') %>%
+      select(dataset, data_type, feature, N, pval, FDR)
+  )
+}
+
+bums_tmp <- bums %>%
+  rename(data_type = node_type) %>%
+  mutate(data_type = paste0(data_type, 's'))
+
+tmp1 <- tmp %>% 
+  left_join(bums_tmp, by = c('dataset','data_type')) %>%
+  group_by(dataset, data_type, N) %>%
+  summarise(num_features = n(),
+            num_red_features = sum(pval <= DA_pval_threshold, na.rm = T),
+            .groups = 'drop') %>%
+  write_tsv(file = 'da_feature_stats_musicc.tsv')
+
+tmp2 <- tmp %>%
+  group_by(dataset, data_type, N) %>%
+  summarise(number_of_features = n(),
+            num_of_pvals_below_05 = sum(pval <= 0.05, na.rm = T),
+            num_of_FDRs_below_05 = sum(FDR <= 0.05, na.rm = T),
+            num_of_pvals_below_1 = sum(pval <= 0.1, na.rm = T),
+            num_of_FDRs_below_1 = sum(FDR <= 0.1, na.rm = T),
+            .groups = 'drop')
+
+# Add info about fixed/random effects
+fixed_effs <- sapply(config$datasets, function(x) paste(x$fixed_eff_cols, collapse = ', '))
+rand_effs <- sapply(config$datasets, function(x) paste(x$rand_eff_cols, collapse = ', '))
+tmp2$fixed_effects <- fixed_effs[tmp2$dataset]
+tmp2$rand_effects <- rand_effs[tmp2$dataset]
+
+tmp2 %>%
+  relocate(dataset, fixed_effects, rand_effects) %>%
+  rename(Dataset = dataset) %>%
+  rename(`Feature type` = data_type) %>%
+  rename(`No. of samples` = N) %>%
+  rename(`No. of features` = number_of_features) %>%
+  rename(`No. of p-values values < 0.05` = num_of_pvals_below_05) %>%
+  rename(`No. of p-values values < 0.1` = num_of_pvals_below_1) %>%
+  rename(`No. of FDR values < 0.05` = num_of_FDRs_below_05) %>%
+  rename(`No. of FDR values < 0.1` = num_of_FDRs_below_1) %>%
+  rename(`Fixed effects for DA analysis` = fixed_effects) %>%
+  rename(`Random effects for DA analysis` = rand_effects) %>%
+  write_tsv(file = '../../docs/supplementary_table_s2_musicc.tsv')
+```
+
+# Supplementary Table 3: Beta-uniform mixture model parameters per dataset
+
+```{r}
+bums %>%
+  mutate(BUM_param_a = round(BUM_param_a, 4)) %>%
+  mutate(BUM_param_lambda = round(BUM_param_lambda, 4)) %>%
+  rename(Dataset = dataset) %>%
+  rename(`Feature type` = node_type) %>%
+  rename(`BUM parameter: a (shape)` = BUM_param_a) %>%
+  rename(`BUM parameter: lambda (mixture)` = BUM_param_lambda) %>%
+  rename(`Pipeline parameter: FDR threshold` = FDR_THRESHOLD) %>%
+  rename(`Final p-value threshold based on BUM` = DA_pval_threshold) %>%
+  mutate(`Percent of features below p-value threshold (to be colored red)` = 100*ratio_of_reds) %>%
+  select(-ratio_of_reds) %>%
+  distinct() %>%
+  write_tsv(file = 'multi_view_network_modules/docs/supplementary_table_s3_musicc.tsv')
+```

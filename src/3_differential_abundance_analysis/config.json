@@ -1,0 +1,40 @@
+{"config": {
+    "datasets": {
+        "ibs_jeffery": {
+            "study_group_col": "Study.Group",
+            "study_group_1": "Control",
+            "study_group_2": "IBS",
+            "fixed_eff_cols": []
+        },
+        "esrd_wang": {
+            "study_group_col": "Study.Group",
+            "study_group_1": "Control",
+            "study_group_2": "ESRD",
+            "fixed_eff_cols": ["Age", "Gender", "BMI"]
+        },
+        "ibd_franzosa_CD": {
+            "study_group_col": "Study.Group",
+            "study_group_1": "Control",
+            "study_group_2": "CD",
+            "fixed_eff_cols": ["Age","immunosuppressant","mesalamine","steroids","Batch"]
+        },
+        "ibd_franzosa_UC": {
+            "study_group_col": "Study.Group",
+            "study_group_1": "Control",
+            "study_group_2": "UC",
+            "fixed_eff_cols": ["Age","immunosuppressant","mesalamine","steroids","Batch"]
+        }
+    },
+    "score_types": {
+        "ec": "NONE_LM",
+        "mtb": "NONE_LM"
+    },
+    "files": {
+      "data_dir": "multi_view_network_modules/data",
+      "ec_pvals": "ec_pvals_musicc.tsv",
+      "mtb_pvals": "mtb_pvals_musicc.tsv"
+    }
+}
+}
+
+

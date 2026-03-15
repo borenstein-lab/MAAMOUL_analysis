@@ -1,0 +1,74 @@
+---
+title: "Network statistics"
+output:
+  html_document:
+    df_print: paged
+---
+
+# Load data
+
+```{r}
+suppressMessages(library(readr))
+suppressMessages(library(dplyr))
+suppressMessages(library(igraph))
+
+GLOBAL_NETWORK <- 'global_networks/kegg_mapformula_clean/enzyme_compound_edges.csv'
+OUT_DIR <- 'src/4_module_discovery/outputs'
+CHOSEN_SETTINGS <- 'FDR_THRES=0.1__MAX_DIST_BTWN_REDS=4__CUTREE_H=0.8'
+
+# Read global network file
+global_net <- read_csv(GLOBAL_NETWORK, show_col_types = FALSE) %>%
+  mutate(enzyme_id = paste0('EC', enzyme_id))
+
+# Read outputs from module discovery process 
+rdata_files <- list.files(OUT_DIR, pattern = '.rdata', recursive = T, full.names = T)
+rdata_files <- rdata_files[grepl(CHOSEN_SETTINGS, rdata_files, fixed = T)]
+networks <- list()
+datasets <- c()
+
+# Iterate over outputs and save in lists
+for (rdata_file in rdata_files) {
+  tmp <- strsplit(rdata_file, split = '/')[[1]]
+  d <- tmp[5]
+  datasets <- unique(c(datasets, d))
+
+  # Load rdata
+  tmp_env <- new.env()
+  load(rdata_file, envir = tmp_env)
+  
+  # Save graph
+  networks[[d]] <- tmp_env$g_all_colors
+}
+
+rm(d, tmp_env, rdata_file, rdata_files, tmp)
+```
+
+# Supplementary Table 4: Metabolic network statistics per dataset
+
+```{r}
+ec_nodes <- unique(global_net$enzyme_id)
+mtb_nodes <- unique(global_net$compound_id)
+
+sapply(networks,
+       function(g) {
+         return(c(
+           'n_mtb_nodes_with_p' = sum(V(g)$type == 'Metabolite' & !is.na(V(g)$pval)),
+           'n_ec_nodes_with_p' = sum(V(g)$type == 'EC' & !is.na(V(g)$pval)),
+           'n_mtb_nodes_red' = sum(V(g)$type == 'Metabolite' & V(g)$da_color == 1),
+           'n_ec_nodes_red' = sum(V(g)$type == 'EC' & V(g)$da_color == 1)
+         ))
+       }) %>% t() %>%
+  data.frame() %>%
+  tibble::rownames_to_column('Dataset') %>%
+  rename(`No. of EC nodes with a p-value` = n_ec_nodes_with_p) %>%
+  rename(`No. of 'red' EC nodes` = n_ec_nodes_red) %>%
+  rename(`No. of metabolite nodes with a p-value` = n_mtb_nodes_with_p) %>%
+  rename(`No. of 'red' metabolite nodes` = n_mtb_nodes_red) %>%
+  mutate(`No. of metabolite nodes in global network` = length(mtb_nodes)) %>%
+  mutate(`No. of EC nodes in global network` = length(ec_nodes)) %>%
+  write_tsv(file = 'docs/supplementary_table_s4.tsv')
+```
+
+
+
+

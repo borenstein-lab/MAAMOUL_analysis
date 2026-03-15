@@ -1,0 +1,219 @@
+---
+title: "Network statistics"
+output:
+  html_document:
+    df_print: paged
+    code_folding: hide
+---
+
+```{r message=FALSE, warning=FALSE}
+library(readr)
+library(dplyr)
+library(ggplot2)
+library(jsonlite)
+library(cowplot)
+library(igraph)
+library(kableExtra)
+
+# Read network files
+RAW_NETWORK_DIR <- '../../global_networks/kegg_mapformula_full'
+CLEAN_NETWORK_DIR <- '../../global_networks/kegg_mapformula_clean'
+
+edges_pre_clean <- read_csv(
+  file.path(RAW_NETWORK_DIR, "enzyme_compound_edges.csv"), 
+  show_col_types = FALSE) %>% distinct()
+edges_post_clean <- read_csv(
+  file.path(CLEAN_NETWORK_DIR, "enzyme_compound_edges.csv"), 
+  show_col_types = FALSE) %>% distinct()
+
+comp_names <- read_table("../../dbs/kegg_files_2024/compound", 
+    col_names = paste0('X', 1:35), comment = "COMMENT") %>%
+  select(X1, X2) %>%
+  filter(grepl('(ENTRY|NAME)',X1)) %>%
+  filter(!is.na(X2)) %>%
+  mutate(compound_id = ifelse(X1=='NAME',NA,X2)) %>% 
+  tidyr::fill(compound_id) %>%
+  filter(X1 == 'NAME') %>%
+  select(compound_id, X2) %>%
+  rename(compound_name = X2) %>%
+  mutate(compound_name = gsub(';$','',compound_name))
+```
+
+```{r}
+uniq_ec_nodes <- edges_pre_clean$enzyme_id %>% unique()
+uniq_cmp_nodes <- edges_pre_clean$compound_id %>% unique()
+message('Before cleaning/pruning, the global network includes ', 
+        length(uniq_ec_nodes), ' enzyme nodes, ', 
+        length(uniq_cmp_nodes), ' metabolite nodes, and ', 
+        nrow(edges_pre_clean), ' edges.')
+message('After cleaning/pruning, the global network includes ', 
+        n_distinct(edges_post_clean$enzyme_id), ' enzyme nodes, ', 
+        n_distinct(edges_post_clean$compound_id), ' metabolite nodes, and ', 
+        nrow(edges_post_clean), ' edges.')
+```
+
+```{r}
+message('Configurations used for cleaning the network:')
+net_config <- read_csv(file.path(CLEAN_NETWORK_DIR, "config.csv"), show_col_types = FALSE)
+net_config %>%
+  kbl() %>%
+  kable_paper("hover", full_width = F)
+```
+
+## Rank distributions
+
+### Before cleaning
+
+```{r fig.width=9, fig.height=3}
+ec_ranks <- edges_pre_clean %>%
+  group_by(enzyme_id) %>%
+  summarise(nrank = n())
+
+cmp_ranks <- edges_pre_clean %>%
+  group_by(compound_id) %>%
+  summarise(nrank = n())
+
+p1_label <- paste('No. of nodes:', nrow(ec_ranks),
+                  '\nNodes with rank > 20:', sum(ec_ranks$nrank>20),
+                  '\nMax. rank:', max(ec_ranks$nrank))
+p1 <- ggplot(ec_ranks, aes(x = nrank)) + 
+  geom_histogram(color = 'black', fill = '#7647A5', binwidth = 2, alpha = 0.8, linewidth = 0.5) + 
+  theme_classic() + 
+  scale_y_continuous(expand = expansion(mult = c(0, .1))) + 
+  ylab('Node count') + 
+  xlab('Node rank') +
+  ggtitle('EC nodes', subtitle = 'Before network processing') +
+  geom_label(label = p1_label, x = 15, y = Inf,
+             size = 3, hjust = 0, vjust = 1,
+             label.padding = unit(0.4, "lines"), label.size = 0.1,
+             color = "black", fill="grey85"
+  ) +
+  theme(plot.title = element_text(hjust = 0.5, size = 11)) +
+  theme(plot.subtitle = element_text(hjust = 0.5, color = 'grey70', size = 9))
+
+p2_label <- paste('No. of nodes:', nrow(cmp_ranks),
+                  '\nNodes with rank > 20:', sum(cmp_ranks$nrank>20),
+                  '\nMax. rank:', max(cmp_ranks$nrank))
+p2 <- ggplot(cmp_ranks, aes(x = nrank)) + 
+  geom_histogram(color = 'black', fill = '#FF9F3D', binwidth = 2, alpha = 0.8, linewidth = 0.5) + 
+  geom_label(label = p2_label, x = 11, y = Inf,
+             size = 3, hjust = 0, vjust = 1,
+             label.padding = unit(0.4, "lines"), label.size = 0.1,
+             color = "black", fill="grey85"
+  ) +
+  theme_classic() + 
+  scale_y_continuous(expand = expansion(mult = c(0, .1))) + 
+  ylab('Node count') + xlab('Node rank') +
+  ggtitle('Metabolite nodes', subtitle = 'Before network processing') +
+  theme(plot.title = element_text(hjust = 0.5, size = 11)) +
+  theme(plot.subtitle = element_text(hjust = 0.5, color = 'grey70', size = 9))
+
+#plot_grid(p1, p2, nrow = 1, align = 'hv')
+```
+
+List of compounds that were dropped *due to their high-ranks*:
+
+```{r}
+cmp_ranks %>%
+  filter(nrank > 20) %>%
+  left_join(comp_names, by = 'compound_id') %>%
+  arrange(-nrank) %>%
+  kbl() %>%
+  kable_paper("hover", full_width = F)
+```
+
+### After cleaning
+
+```{r fig.width=9, fig.height=3}
+ec_ranks <- edges_post_clean %>%
+  group_by(enzyme_id) %>%
+  summarise(nrank = n())
+
+cmp_ranks <- edges_post_clean %>%
+  group_by(compound_id) %>%
+  summarise(nrank = n())
+
+p3_label <- paste('No. of nodes:', nrow(ec_ranks),
+                  '\nNodes with rank > 20:', sum(ec_ranks$nrank>20),
+                  '\nMax. rank:', max(ec_ranks$nrank))
+p3 <- ggplot(ec_ranks, aes(x = nrank)) + 
+  geom_histogram(color = 'black', fill = '#7647A5', binwidth = 1, alpha = 0.8, linewidth = 0.5) + 
+  theme_classic() + 
+  scale_y_continuous(expand = expansion(mult = c(0, .1))) + 
+  ylab('Node count') + 
+  xlab('Node rank') +
+  ggtitle('EC nodes', subtitle = 'After network processing') +
+  geom_label(label = p3_label, x = 4, y = Inf,
+             size = 3, hjust = 0, vjust = 1,
+             label.padding = unit(0.4, "lines"), label.size = 0.1,
+             color = "black", fill="grey85"
+  ) +
+  theme(plot.title = element_text(hjust = 0.5, size = 11)) +
+  theme(plot.subtitle = element_text(hjust = 0.5, color = 'grey70', size = 9))
+
+p4_label <- paste('No. of nodes:', nrow(cmp_ranks),
+                  '\nNodes with rank > 20:', sum(cmp_ranks$nrank>20),
+                  '\nMax. rank:', max(cmp_ranks$nrank))
+p4 <- ggplot(cmp_ranks, aes(x = nrank)) + 
+  geom_histogram(color = 'black', fill = '#FF9F3D', binwidth = 1, alpha = 0.8, linewidth = 0.5) + 
+  geom_label(label = p4_label, x = 4, y = Inf,
+             size = 3, hjust = 0, vjust = 1,
+             label.padding = unit(0.4, "lines"), label.size = 0.1,
+             color = "black", fill="grey85"
+  ) +
+  theme_classic() + 
+  scale_y_continuous(expand = expansion(mult = c(0, .1))) + 
+  ylab('Node count') + xlab('Node rank') +
+  ggtitle('Metabolite nodes', subtitle = 'After network processing') +
+  theme(plot.title = element_text(hjust = 0.5, size = 11)) +
+  theme(plot.subtitle = element_text(hjust = 0.5, color = 'grey70', size = 9))
+
+#plot_grid(p3, p4, nrow = 1, align = 'hv')
+```
+
+```{r fig.width = 10, fig.height = 2.3}
+# Combined plot
+plot_grid(p1, p3, p2, p4, nrow = 1, align = 'h')
+ggsave(filename = 'rank_distributions_before_after.png', width = 10, height = 2.3)
+```
+
+
+## Connected components statistics (after processing)
+
+```{r}
+# Create igraph object
+g_clean <- graph_from_data_frame(edges_post_clean, directed = F)
+
+# Print statistics about connected components
+g_comps <- components(g_clean)
+connected_comps <- data.frame(comp_id = g_comps$membership) %>% tibble::rownames_to_column('node')
+
+message('Total number of connected components: ', g_comps$no)
+
+message('Sizes of connected components after cleaning:')
+g_comps$csize %>% table() %>% 
+  data.frame() %>% 
+  rename(component_size = 1, num_of_components = 2) %>%
+  kbl() %>%
+  kable_paper("hover", full_width = F)
+```
+
+## Visualize
+
+### Main connected component
+
+```{r fig.height=7, fig.width=10, eval=FALSE}
+library(RCy3)
+V(g_clean)$color = ifelse(grepl('^C',V(g_clean)$name), '#FF9F3D', '#7647A5')
+plot(g_clean, #induced_subgraph(g_clean, V(g_clean)[g_comps$membership == 1]), 
+     vertex.label = NA, 
+     vertex.size = 3, 
+     curved = 0.1, 
+     asp = 0.7)
+createNetworkFromIgraph(
+  g_clean,
+  title = "Clean global network",
+  collection = "Modules project"
+)
+```
+
