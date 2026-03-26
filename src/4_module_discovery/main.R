@@ -1,6 +1,5 @@
 # ==============================================================================
-# Main pipeline for identifying modules using random coloring by p-values 
-# (Part 1: module identification and graph permutations)
+# Apply MAAMOUL to a specific dataset, using specific parameters 
 # ==============================================================================
 
 library(MAAMOUL)
@@ -25,7 +24,7 @@ CLEAN_NETWORK_FILE <- config$network_file
 DATA_DIR <- config$data_dir
 N_THREADS <- config$threads
 
-# Random coloring parameters
+# MAAMOUL parameters
 params <- list()
 params$FDR_THRES <- config$pipeline_params$FDR_THRES
 params$N_REPEATS <- config$pipeline_params$N_REPEATS
